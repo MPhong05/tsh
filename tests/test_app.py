@@ -55,6 +55,30 @@ def test_plotting_heatmap_handles_nan_and_config() -> None:
     assert fig.data[0].text[0][2] == "NaN"
     assert fig.layout.xaxis.automargin is True
     assert fig.layout.yaxis.automargin is True
+    assert fig.layout.xaxis.constrain == "domain"
+    assert fig.layout.yaxis.constrain == "domain"
+    assert fig.data[0].texttemplate == "%{text}"
+    assert fig.data[0].text[0][1] == "0.200"
+    assert fig.data[0].customdata[0][1] == "0.2000"
+
+    # Adaptive precision: 9 <= n <= 12 uses 2 decimals on cells, 4 decimals in hover customdata
+    labels_10 = [f"Taxon_{i}" for i in range(10)]
+    dm_10 = np.full((10, 10), 0.1234)
+    np.fill_diagonal(dm_10, 0.0)
+    fig_10 = plot_distance_heatmap(labels_10, dm_10)
+    assert fig_10.data[0].texttemplate == "%{text}"
+    assert fig_10.data[0].text[0][1] == "0.12"
+    assert fig_10.data[0].customdata[0][1] == "0.1234"
+    assert fig_10.layout.xaxis.constrain == "domain"
+    assert fig_10.layout.yaxis.constrain == "domain"
+
+    # n > 12 omits texttemplate while keeping 4-decimal hover text
+    labels_14 = [f"Taxon_{i}" for i in range(14)]
+    dm_14 = np.full((14, 14), 0.1234)
+    np.fill_diagonal(dm_14, 0.0)
+    fig_14 = plot_distance_heatmap(labels_14, dm_14)
+    assert fig_14.data[0].texttemplate is None
+    assert fig_14.data[0].customdata[0][1] == "0.1234"
 
     cfg_svg = get_plotly_config("my_plot", "svg")
     assert cfg_svg["toImageButtonOptions"]["format"] == "svg"
@@ -115,7 +139,49 @@ def test_plotting_tree_modes_midpoint_non_mutating_and_highlights() -> None:
     )
     trace_names = {tr.name for tr in fig_cmp.data if tr.name}
     assert "Split khác biệt" in trace_names
-    assert fig_cmp.layout.legend.y < 0
+    assert fig_cmp.layout.legend.y <= -0.25
+    assert fig_cmp.layout.margin.t == 64
+    assert fig_cmp.layout.margin.b == 104
+
+    fig_cmp_clad = plot_phylo_tree(
+        u_res.root,
+        "UPGMA Diff",
+        mode="cladogram",
+        is_rooted=True,
+        highlight_splits=rf_res.only_in_tree1,
+    )
+    assert fig_cmp_clad.layout.margin.t == 64
+    assert fig_cmp_clad.layout.margin.b == 48
+    assert fig_cmp_clad.layout.legend.y == -0.06
+
+    # Radial tree scales proportionally to max_r on small distances (not floored at 0.5)
+    small_nj = neighbor_joining(dm * 0.02, labels)
+    fig_small_rad = plot_phylo_tree(
+        small_nj.root, "Small NJ Radial", is_rooted=False, nj_display="radial"
+    )
+    assert fig_small_rad.layout.xaxis.range[1] < 0.1
+    text_positions = {tr.textposition for tr in fig_small_rad.data if tr.mode == "text"}
+    assert "middle right" in text_positions
+    assert "middle left" in text_positions
+
+    # Radial tree de-overlaps tightly clustered leaf labels in each hemisphere
+    from phylo.distance import compute_distance_matrix
+    from phylo.io_fasta import parse_fasta_file
+
+    recs_16s = parse_fasta_file(_PROJECT_ROOT / "data" / "samples" / "16s_rrna_demo.fasta")
+    dm_16s = compute_distance_matrix(recs_16s, metric="jc", gap_mode="pairwise")
+    nj_16s = neighbor_joining(dm_16s.matrix, dm_16s.labels)
+    fig_16s_rad = plot_phylo_tree(
+        nj_16s.root, "16S NJ Radial", is_rooted=False, nj_display="radial", height=400
+    )
+    y_span = fig_16s_rad.layout.yaxis.range[1] - fig_16s_rad.layout.yaxis.range[0]
+    x_span = fig_16s_rad.layout.xaxis.range[1] - fig_16s_rad.layout.xaxis.range[0]
+    assert y_span < x_span
+    for tr in fig_16s_rad.data:
+        if tr.mode == "text":
+            ys_sorted = sorted(tr.y)
+            gaps = [ys_sorted[k + 1] - ys_sorted[k] for k in range(len(ys_sorted) - 1)]
+            assert all(g >= 0.02 for g in gaps)
 
     # Long taxon names receive wider x-axis / radial bounds to prevent label clipping
     long_labels = [f"Very_Long_Bacterial_Taxon_Name_{i}" for i in range(4)]
@@ -139,18 +205,26 @@ def test_plotting_benchmark_charts() -> None:
     )
     fig_box = plot_benchmark_boxplot(bench.raw_df)
     assert len(fig_box.data) == 3
+    assert all(tr.boxmean is True for tr in fig_box.data)
+    assert fig_box.layout.yaxis.range[0] == -0.03
 
     fig_sig = plot_accuracy_curves(bench.summary_df, "sigma", "Theo sigma")
     assert len(fig_sig.data) == 6
-    assert fig_sig.layout.legend.y < 0
+    assert fig_sig.layout.legend.y <= -0.25
+    wpgma_sig = [tr for tr in fig_sig.data if tr.name == "WPGMA"]
+    assert len(wpgma_sig) == 2
+    assert all(tr.line.dash == "dash" and tr.marker.symbol == "diamond" for tr in wpgma_sig)
 
     fig_len = plot_accuracy_curves(bench.summary_df, "seq_length", "Theo L")
     assert len(fig_len.data) == 6
-    assert fig_len.layout.legend.y < 0
+    assert fig_len.layout.legend.y <= -0.25
 
     fig_res = plot_resource_curves(bench.summary_df)
     assert len(fig_res.data) == 6
-    assert fig_res.layout.legend.y < 0
+    assert fig_res.layout.legend.y <= -0.25
+    wpgma_res = [tr for tr in fig_res.data if tr.name == "WPGMA"]
+    assert len(wpgma_res) == 2
+    assert all(tr.line.dash == "dash" and tr.marker.symbol == "diamond" for tr in wpgma_res)
 
     with pytest.raises(ValueError, match="not found"):
         plot_accuracy_curves(bench.summary_df, "missing_col", "Invalid")
@@ -177,6 +251,8 @@ def test_apptest_initial_load_and_tab1_interactions() -> None:
     assert len(at.title) == 0
     assert len(at.sidebar) == 0
     assert at.session_state["dist_result"] is not None
+    assert not any(c.value.startswith("Dữ liệu:") for c in at.caption)
+    assert list(at.dataframe[0].value.columns) == ["Chuỗi", "Gap (%)", "IUPAC", "N", "ACGT"]
 
     # Switch sample to 16s_rrna_demo.fasta and apply trim_ends
     at.selectbox(key="sample_selector").set_value("16s_rrna_demo.fasta").run()

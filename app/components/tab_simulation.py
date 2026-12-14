@@ -191,7 +191,8 @@ def render_tab_simulation() -> None:
         )
         st.session_state["benchmark_result"] = bench
         progress_bar.empty()
-        status_box.success("Đã hoàn tất mô phỏng.")
+        status_box.empty()
+        st.toast("Đã hoàn tất mô phỏng.", icon=":material/check_circle:")
 
     bench_result: BenchmarkResult | None = st.session_state.get("benchmark_result")
     if bench_result is None:
@@ -237,6 +238,7 @@ def render_tab_simulation() -> None:
                 "Lọc cấu hình cho Boxplot",
                 options=slice_options,
                 index=slice_options.index(saved_slice),
+                width=320,
                 key="sim_boxplot_slice",
             )
             st.session_state["saved_sim_slice"] = selected_slice
@@ -299,7 +301,7 @@ def render_tab_simulation() -> None:
                 "Độ lệch đồng hồ (σ)", format="%.2f"
             ),
             "Thống kê W": st.column_config.NumberColumn("Thống kê W", format="%.2f"),
-            "Giá trị p": st.column_config.NumberColumn("Giá trị p", format="%.4g"),
+            "Giá trị p": st.column_config.NumberColumn("Giá trị p", format="%.4f"),
             "Chênh lệch nRF (A − B)": st.column_config.NumberColumn(
                 "Chênh lệch nRF (A − B)", format="%.4f"
             ),

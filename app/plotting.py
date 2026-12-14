@@ -31,6 +31,12 @@ _ALGO_LABELS: dict[str, str] = {
     "NJ": "Neighbor-Joining (NJ)",
 }
 
+_ALGO_LINE_STYLES: dict[str, dict[str, Any]] = {
+    "UPGMA": {"dash": "solid", "symbol": "circle", "size": 7},
+    "WPGMA": {"dash": "dash", "symbol": "diamond", "size": 7},
+    "NJ": {"dash": "solid", "symbol": "square", "size": 7},
+}
+
 
 def get_plotly_config(
     filename: str = "phylo_chart",
@@ -61,24 +67,40 @@ def plot_distance_heatmap(
     """Create an interactive Plotly heatmap of a pairwise distance matrix, handling NaNs."""
     dm = np.asarray(matrix, dtype=np.float64)
     n = len(labels)
-    text_grid: list[list[str]] = []
+    cell_text_grid: list[list[str]] = []
+    hover_grid: list[list[str]] = []
     has_nan = bool(np.isnan(dm).any())
 
+    if n <= 8:
+        cell_fmt: str | None = ".3f"
+        text_font_size = 11
+    elif n <= 12:
+        cell_fmt = ".2f"
+        text_font_size = 10
+    else:
+        cell_fmt = None
+        text_font_size = 10
+
     for i in range(n):
-        row_text: list[str] = []
+        cell_row: list[str] = []
+        hover_row: list[str] = []
         for j in range(n):
             val = dm[i, j]
             if np.isnan(val):
-                row_text.append("NaN")
+                cell_row.append("NaN")
+                hover_row.append("NaN")
             else:
-                row_text.append(f"{val:.4f}")
-        text_grid.append(row_text)
+                hover_row.append(f"{val:.4f}")
+                cell_row.append(format(val, cell_fmt) if cell_fmt is not None else f"{val:.4f}")
+        cell_text_grid.append(cell_row)
+        hover_grid.append(hover_row)
 
     heatmap_kwargs: dict[str, Any] = {
         "z": dm,
         "x": labels,
         "y": labels,
-        "text": text_grid,
+        "text": cell_text_grid,
+        "customdata": hover_grid,
         "colorscale": "Blues",
         "xgap": 1,
         "ygap": 1,
@@ -87,12 +109,12 @@ def plot_distance_heatmap(
         "hovertemplate": (
             "Chuỗi 1: <b>%{y}</b><br>"
             "Chuỗi 2: <b>%{x}</b><br>"
-            "Khoảng cách: <b>%{text}</b><extra></extra>"
+            "Khoảng cách: <b>%{customdata}</b><extra></extra>"
         ),
     }
-    if n <= 16:
+    if cell_fmt is not None:
         heatmap_kwargs["texttemplate"] = "%{text}"
-        heatmap_kwargs["textfont"] = {"size": 10}
+        heatmap_kwargs["textfont"] = {"size": text_font_size}
 
     fig = go.Figure(data=[go.Heatmap(**heatmap_kwargs)])
 
@@ -110,16 +132,22 @@ def plot_distance_heatmap(
             "font": {"size": 14},
         },
         font=_LIGHT_FONT,
-        xaxis={"side": "bottom", "tickangle": -35, "automargin": True},
+        xaxis={
+            "side": "bottom",
+            "tickangle": -35,
+            "automargin": True,
+            "constrain": "domain",
+        },
         yaxis={
             "autorange": "reversed",
             "scaleanchor": "x",
             "scaleratio": 1,
             "automargin": True,
+            "constrain": "domain",
         },
         paper_bgcolor="#FFFFFF",
         plot_bgcolor="#FFFFFF",
-        height=max(420, min(780, 120 + n * 34)),
+        height=max(460, min(720, 180 + n * 34)),
         margin={"l": 70, "r": 30, "t": 64 if has_nan else 44, "b": 75},
     )
     return fig
@@ -366,6 +394,7 @@ def _plot_rectangular_tree(
     max_name_len = max((len(leaf.name) for leaf in leaf_order), default=4)
     right_pad_frac = min(0.95, max(0.28, 0.15 + 0.025 * max_name_len))
     is_phylogram = mode == "phylogram"
+    has_highlights = highlight_splits is not None
     xaxis_cfg: dict[str, Any] = {
         "range": [-0.04 * x_span, x_max + right_pad_frac * x_span],
         "showgrid": is_phylogram,
@@ -373,12 +402,21 @@ def _plot_rectangular_tree(
         "zeroline": False,
     }
     if is_phylogram:
-        xaxis_cfg["title"] = "Độ dài nhánh"
+        xaxis_cfg["title"] = {"text": "Độ dài nhánh", "standoff": 10}
         xaxis_cfg["gridcolor"] = "#F3F2F1"
 
     resolved_height = (
         height if height is not None else max(380, min(740, 130 + len(leaf_order) * 28))
     )
+
+    if has_highlights:
+        legend_y = -0.28 if is_phylogram else -0.06
+        bottom_margin = 104 if is_phylogram else 48
+    else:
+        legend_y = -0.18 if is_phylogram else -0.06
+        bottom_margin = 92 if is_phylogram else 52
+
+    top_margin = 64 if (has_highlights or "<sup>" in full_title) else 44
 
     fig = go.Figure(data=traces)
     fig.update_layout(
@@ -404,18 +442,52 @@ def _plot_rectangular_tree(
         margin={
             "l": 24,
             "r": 40,
-            "t": 64 if "<sup>" in full_title else 44,
-            "b": 92 if is_phylogram else 52,
+            "t": top_margin,
+            "b": bottom_margin,
         },
         legend={
             "orientation": "h",
             "yanchor": "top",
-            "y": -0.18 if is_phylogram else -0.06,
+            "y": legend_y,
             "xanchor": "center",
             "x": 0.5,
         },
     )
     return fig
+
+
+def _spread_radial_labels(
+    items: list[tuple[float, float, float, float, str, float]],
+    min_dy: float,
+) -> list[tuple[float, float, float, float, str, float]]:
+    """De-overlap radial labels vertically within one hemisphere while staying near nodes."""
+    if len(items) <= 1 or min_dy <= 0.0:
+        return items
+    ordered = sorted(items, key=lambda it: (it[1], math.sin(it[5])))
+    ys = [it[1] for it in ordered]
+    for _ in range(len(ys)):
+        changed = False
+        i = 0
+        while i < len(ys):
+            j = i
+            while j + 1 < len(ys) and ys[j + 1] - ys[j] < min_dy - 1e-12:
+                j += 1
+            if j > i:
+                changed = True
+                m = j - i + 1
+                center = sum(ys[i : j + 1]) / m
+                start_y = center - 0.5 * (m - 1) * min_dy
+                for k in range(m):
+                    ys[i + k] = start_y + k * min_dy
+            i = j + 1
+        if not changed:
+            break
+    for i in range(1, len(ys)):
+        if ys[i] - ys[i - 1] < min_dy:
+            ys[i] = ys[i - 1] + min_dy
+    return [
+        (tx, y, lx, ly, name, th) for (tx, _, lx, ly, name, th), y in zip(ordered, ys, strict=True)
+    ]
 
 
 def _plot_radial_tree(
@@ -435,10 +507,13 @@ def _plot_radial_tree(
 
     leaf_x: list[float] = []
     leaf_y: list[float] = []
-    leaf_text_x: list[float] = []
-    leaf_text_y: list[float] = []
-    leaf_names: list[str] = []
     leaf_hover: list[str] = []
+    right_text_x: list[float] = []
+    right_text_y: list[float] = []
+    right_text_names: list[str] = []
+    left_text_x: list[float] = []
+    left_text_y: list[float] = []
+    left_text_names: list[str] = []
 
     internal_x: list[float] = [0.0]
     internal_y: list[float] = [0.0]
@@ -494,7 +569,6 @@ def _plot_radial_tree(
             if child.is_leaf or not child.children:
                 leaf_x.append(cx)
                 leaf_y.append(cy)
-                leaf_names.append(child.name)
                 leaf_hover.append(
                     f"<b>Lá: {child.name}</b><br>"
                     f"Độ dài nhánh: {length:.6f}{neg_note}"
@@ -510,18 +584,63 @@ def _plot_radial_tree(
 
     _layout_radial(root, 0.0, 2.0 * math.pi)
 
+    leaves = _iter_leaves(root)
     radii = [math.hypot(x, y) for x, y in coords.values()]
-    max_r = max(radii) if radii else 1.0
-    label_offset = max(0.06 * max_r, 0.04)
+    radii_max = max(radii) if radii else 0.0
+    max_r = max(radii_max, 1e-6)
+    label_offset = 0.06 * max_r
 
-    for child in _iter_leaves(root):
-        cid = id(child)
+    right_items: list[tuple[float, float, float, float, str, float]] = []
+    left_items: list[tuple[float, float, float, float, str, float]] = []
+
+    for leaf in leaves:
+        cid = id(leaf)
         lx, ly = coords[cid]
         theta = angles.get(cid, 0.0)
-        leaf_text_x.append(lx + label_offset * math.cos(theta))
-        leaf_text_y.append(ly + label_offset * math.sin(theta))
+        cos_t = math.cos(theta)
+        sin_t = math.sin(theta)
+        tx = lx + label_offset * cos_t
+        ty = ly + label_offset * sin_t
+        item = (tx, ty, lx, ly, leaf.name, theta)
+        if cos_t >= 0.0:
+            right_items.append(item)
+        else:
+            left_items.append(item)
+
+    resolved_height = height if height is not None else 480
+    plot_h = max(resolved_height - 120, 200)
+    min_dy = max(0.18 * max_r, (24.0 / plot_h) * (2.2 * max_r))
+    right_spread = _spread_radial_labels(right_items, min_dy)
+    left_spread = _spread_radial_labels(left_items, min_dy)
+
+    leader_x: list[float | None] = []
+    leader_y: list[float | None] = []
+    for spread_group in (right_spread, left_spread):
+        for tx, ty_adj, lx, ly, _, theta in spread_group:
+            ty_orig = ly + label_offset * math.sin(theta)
+            if abs(ty_adj - ty_orig) > 0.01 * max_r:
+                leader_x.extend([lx, tx, None])
+                leader_y.extend([ly, ty_adj, None])
+
+    right_text_x = [it[0] for it in right_spread]
+    right_text_y = [it[1] for it in right_spread]
+    right_text_names = [it[4] for it in right_spread]
+    left_text_x = [it[0] for it in left_spread]
+    left_text_y = [it[1] for it in left_spread]
+    left_text_names = [it[4] for it in left_spread]
 
     traces = _build_edge_traces(edges_by_cat, highlight_splits is not None)
+    if leader_x:
+        traces.append(
+            go.Scatter(
+                x=leader_x,
+                y=leader_y,
+                mode="lines",
+                line={"color": "#A19F9D", "width": 1.0, "dash": "dot"},
+                hoverinfo="skip",
+                showlegend=False,
+            )
+        )
     traces.append(
         go.Scatter(
             x=edge_mid_x,
@@ -555,21 +674,31 @@ def _plot_radial_tree(
             showlegend=False,
         )
     )
-    traces.append(
-        go.Scatter(
-            x=leaf_text_x,
-            y=leaf_text_y,
-            mode="text",
-            text=leaf_names,
-            textfont={"size": 12, "color": "#1A1A1A"},
-            hoverinfo="skip",
-            showlegend=False,
-        )
-    )
+    for tx_list, ty_list, tnames, tpos in (
+        (right_text_x, right_text_y, right_text_names, "middle right"),
+        (left_text_x, left_text_y, left_text_names, "middle left"),
+    ):
+        if tx_list:
+            traces.append(
+                go.Scatter(
+                    x=tx_list,
+                    y=ty_list,
+                    mode="text",
+                    text=tnames,
+                    textposition=tpos,
+                    textfont={"size": 12, "color": "#1A1A1A"},
+                    hoverinfo="skip",
+                    showlegend=False,
+                )
+            )
 
-    max_name_len = max((len(name) for name in leaf_names), default=4)
-    radial_pad_frac = min(0.85, max(0.22, 0.026 * max_name_len))
-    bound = max(max_r * (1.0 + radial_pad_frac) + 2.0 * label_offset, 0.5)
+    max_name_len = max((len(lf.name) for lf in leaves), default=6)
+    x_bound = max_r * (1.35 + min(max_name_len, 24) * 0.032)
+    all_y = [pt[1] for pt in coords.values()] + right_text_y + left_text_y
+    y_min = min(all_y, default=-max_r)
+    y_max = max(all_y, default=max_r)
+    y_mid = 0.5 * (y_min + y_max)
+    y_half = max(0.5 * (y_max - y_min) + 0.14 * max_r, 0.9 * max_r)
     fig = go.Figure(data=traces)
     fig.update_layout(
         title={
@@ -582,7 +711,7 @@ def _plot_radial_tree(
         },
         font=_LIGHT_FONT,
         xaxis={
-            "range": [-bound, bound],
+            "range": [-x_bound, x_bound],
             "showticklabels": False,
             "showgrid": False,
             "zeroline": False,
@@ -590,14 +719,14 @@ def _plot_radial_tree(
             "scaleratio": 1,
         },
         yaxis={
-            "range": [-bound, bound],
+            "range": [y_mid - y_half, y_mid + y_half],
             "showticklabels": False,
             "showgrid": False,
             "zeroline": False,
         },
         paper_bgcolor="#FFFFFF",
         plot_bgcolor="#FFFFFF",
-        height=height if height is not None else 480,
+        height=resolved_height,
         margin={"l": 32, "r": 32, "t": 64 if "<sup>" in full_title else 44, "b": 56},
         legend={
             "orientation": "h",
@@ -678,7 +807,7 @@ def plot_benchmark_boxplot(raw_df: pd.DataFrame) -> go.Figure:
                 y=sub["nrf"],
                 name=_ALGO_LABELS.get(algo, algo),
                 marker_color=_ALGO_COLORS.get(algo, "#323130"),
-                boxmean="sd",
+                boxmean=True,
                 boxpoints="outliers",
                 hovertemplate="Thuật toán: %{x}<br>nRF: %{y:.4f}<extra></extra>",
             )
@@ -695,7 +824,7 @@ def plot_benchmark_boxplot(raw_df: pd.DataFrame) -> go.Figure:
         },
         font=_LIGHT_FONT,
         xaxis={"title": "Thuật toán"},
-        yaxis={"title": "Khoảng cách Robinson–Foulds chuẩn hóa (nRF)", "rangemode": "tozero"},
+        yaxis={"title": "Khoảng cách Robinson–Foulds chuẩn hóa (nRF)", "range": [-0.03, None]},
         paper_bgcolor="#FFFFFF",
         plot_bgcolor="#FFFFFF",
         height=420,
@@ -744,6 +873,7 @@ def plot_accuracy_curves(
             continue
         color = _ALGO_COLORS.get(algo, "#323130")
         label = _ALGO_LABELS.get(algo, algo)
+        style = _ALGO_LINE_STYLES.get(algo, {"dash": "solid", "symbol": "circle", "size": 7})
 
         fig.add_trace(
             go.Scatter(
@@ -752,8 +882,8 @@ def plot_accuracy_curves(
                 mode="lines+markers",
                 name=label,
                 legendgroup=algo,
-                line={"color": color, "width": 2.5},
-                marker={"size": 7},
+                line={"color": color, "width": 2.5, "dash": style["dash"]},
+                marker={"symbol": style["symbol"], "size": style["size"]},
                 hovertemplate=f"{label}<br>{x_title}: %{{x}}<br>nRF TB: %{{y:.4f}}<extra></extra>",
             ),
             row=1,
@@ -767,8 +897,8 @@ def plot_accuracy_curves(
                 name=label,
                 legendgroup=algo,
                 showlegend=False,
-                line={"color": color, "width": 2.5, "dash": "solid"},
-                marker={"size": 7},
+                line={"color": color, "width": 2.5, "dash": style["dash"]},
+                marker={"symbol": style["symbol"], "size": style["size"]},
                 hovertemplate=f"{label}<br>{x_title}: %{{x}}<br>Đúng 100%: %{{y:.1f}}%<extra></extra>",
             ),
             row=1,
@@ -796,7 +926,7 @@ def plot_accuracy_curves(
         legend={
             "orientation": "h",
             "yanchor": "top",
-            "y": -0.18,
+            "y": -0.26,
             "xanchor": "center",
             "x": 0.5,
         },
@@ -830,6 +960,7 @@ def plot_resource_curves(summary_df: pd.DataFrame) -> go.Figure:
             continue
         color = _ALGO_COLORS.get(algo, "#323130")
         label = _ALGO_LABELS.get(algo, algo)
+        style = _ALGO_LINE_STYLES.get(algo, {"dash": "solid", "symbol": "circle", "size": 7})
 
         fig.add_trace(
             go.Scatter(
@@ -838,8 +969,8 @@ def plot_resource_curves(summary_df: pd.DataFrame) -> go.Figure:
                 mode="lines+markers",
                 name=label,
                 legendgroup=algo,
-                line={"color": color, "width": 2.5},
-                marker={"size": 7},
+                line={"color": color, "width": 2.5, "dash": style["dash"]},
+                marker={"symbol": style["symbol"], "size": style["size"]},
                 hovertemplate=f"{label}<br>n = %{{x}}<br>Thời gian: %{{y:.3f}} ms<extra></extra>",
             ),
             row=1,
@@ -853,8 +984,8 @@ def plot_resource_curves(summary_df: pd.DataFrame) -> go.Figure:
                 name=label,
                 legendgroup=algo,
                 showlegend=False,
-                line={"color": color, "width": 2.5},
-                marker={"size": 7},
+                line={"color": color, "width": 2.5, "dash": style["dash"]},
+                marker={"symbol": style["symbol"], "size": style["size"]},
                 hovertemplate=f"{label}<br>n = %{{x}}<br>Bộ nhớ đỉnh: %{{y:.2f}} KB<extra></extra>",
             ),
             row=1,
@@ -882,7 +1013,7 @@ def plot_resource_curves(summary_df: pd.DataFrame) -> go.Figure:
         legend={
             "orientation": "h",
             "yanchor": "top",
-            "y": -0.18,
+            "y": -0.26,
             "xanchor": "center",
             "x": 0.5,
         },

@@ -69,29 +69,26 @@ def _recompute_distance(
     records: list[SequenceRecord],
     metric: str,
     gap_mode: str,
-) -> DistanceResult | None:
-    """Compute distance matrix via deterministic cache and surface Vietnamese errors on failure."""
+) -> tuple[DistanceResult | None, str | None]:
+    """Compute distance matrix via deterministic cache and return (result, error_message)."""
     try:
-        return cached_distance_matrix(
-            records_cache_key(records),
-            metric=metric,
-            gap_mode=gap_mode,
+        return (
+            cached_distance_matrix(
+                records_cache_key(records),
+                metric=metric,
+                gap_mode=gap_mode,
+            ),
+            None,
         )
     except ValueError as exc:
-        st.error(f"Không thể tính ma trận khoảng cách: {exc}")
-        return None
+        return None, str(exc)
 
 
 def render_tab_data() -> None:
     """Render Tab 1: FASTA input, alignment QC/trimming, and distance heatmap."""
     initialize_default_data_state()
 
-    c_src, c_inp, c_met, c_gap = st.columns(
-        [1.05, 1.85, 1.0, 1.15],
-        vertical_alignment="bottom",
-    )
-
-    with c_src:
+    with st.container(horizontal=True, vertical_alignment="bottom"):
         saved_source_mode = st.session_state.get("saved_source_mode", "Mẫu sẵn")
         source_mode = (
             st.segmented_control(
@@ -105,7 +102,6 @@ def render_tab_data() -> None:
         )
         st.session_state["saved_source_mode"] = source_mode
 
-    with c_inp:
         if source_mode == "Mẫu sẵn":
             saved_sample = st.session_state.get("saved_sample_key", "clock_equal.fasta")
             sample_index = SAMPLE_FILES.index(saved_sample) if saved_sample in SAMPLE_FILES else 0
@@ -114,6 +110,7 @@ def render_tab_data() -> None:
                 options=SAMPLE_FILES,
                 index=sample_index,
                 format_func=lambda fname: SAMPLE_LABELS.get(fname, fname),
+                width=270,
                 key="sample_selector",
             )
             st.session_state["saved_sample_key"] = selected_sample
@@ -128,17 +125,7 @@ def render_tab_data() -> None:
                 st.session_state["loaded_upload_sig"] = None
                 st.session_state["is_trimmed"] = False
                 st.session_state.pop("trim_noop_msg", None)
-        else:
-            active_upload_sig = st.session_state.get("loaded_upload_sig")
-            if active_upload_sig is not None:
-                st.caption(
-                    f"Đang dùng tệp đã tải: **{active_upload_sig[0]}**. "
-                    "Chọn tệp mới bên dưới nếu muốn thay thế."
-                )
-            else:
-                st.caption("Tải tệp FASTA từ máy tính ở khung bên dưới.")
 
-    with c_met:
         saved_metric = st.session_state.get("saved_dist_metric", "jc")
         metric = (
             st.segmented_control(
@@ -153,7 +140,6 @@ def render_tab_data() -> None:
         )
         st.session_state["saved_dist_metric"] = metric
 
-    with c_gap:
         saved_gap_mode = st.session_state.get("saved_dist_gap_mode", "pairwise")
         gap_mode = (
             st.segmented_control(
@@ -168,56 +154,9 @@ def render_tab_data() -> None:
         )
         st.session_state["saved_dist_gap_mode"] = gap_mode
 
-    if source_mode == "Tải tệp":
-        uploaded = st.file_uploader(
-            "Tệp FASTA đã gióng hàng (.fasta, .fa, .fna, .txt)",
-            type=["fasta", "fa", "fna", "txt"],
-            key="fasta_file_uploader",
-        )
-        if uploaded is not None:
-            sig = (uploaded.name, uploaded.size)
-            if st.session_state.get("loaded_upload_sig") != sig:
-                prev_label = format_source_name(st.session_state.get("source_label"))
-                try:
-                    raw_bytes = uploaded.getvalue()
-                    content = raw_bytes.decode("utf-8-sig")
-                    parsed = parse_fasta_str(content)
-                except UnicodeDecodeError:
-                    st.error(
-                        "Tệp tải lên không đúng mã hóa UTF-8. "
-                        f"Đang giữ nguyên dữ liệu trước đó ({prev_label})."
-                    )
-                except ValueError as exc:
-                    st.error(
-                        f"Lỗi định dạng FASTA: {exc} "
-                        f"Đang giữ nguyên dữ liệu trước đó ({prev_label})."
-                    )
-                else:
-                    st.session_state["raw_records"] = parsed
-                    st.session_state["active_records"] = list(parsed)
-                    st.session_state["source_label"] = uploaded.name
-                    st.session_state["loaded_upload_sig"] = sig
-                    st.session_state["loaded_sample_key"] = None
-                    st.session_state["is_trimmed"] = False
-                    st.session_state.pop("trim_noop_msg", None)
+        raw_records: list[SequenceRecord] = st.session_state["raw_records"]
+        active_records: list[SequenceRecord] = st.session_state["active_records"]
 
-    raw_records: list[SequenceRecord] = st.session_state["raw_records"]
-    active_records: list[SequenceRecord] = st.session_state["active_records"]
-    dist_result = _recompute_distance(active_records, metric=metric, gap_mode=gap_mode)
-    st.session_state["dist_result"] = dist_result
-
-    raw_len = len(raw_records[0].sequence) if raw_records else 0
-    active_len = len(active_records[0].sequence) if active_records else 0
-    source_display = format_source_name(st.session_state.get("source_label"))
-
-    with st.container(horizontal=True, vertical_alignment="center"):
-        st.caption(f"Dữ liệu: {source_display}")
-        if st.session_state.get("is_trimmed"):
-            st.badge(
-                f"Đã cắt đầu thừa: {raw_len} → {active_len} bp",
-                icon=":material/content_cut:",
-                color="blue",
-            )
         with st.popover("Cắt đầu thừa", icon=":material/content_cut:"):
             saved_trim_ratio = float(st.session_state.get("saved_trim_max_gap_ratio", 0.5))
             max_gap_ratio = st.slider(
@@ -255,6 +194,11 @@ def render_tab_data() -> None:
                     st.session_state.pop("trim_noop_msg", None)
                     st.rerun()
 
+        dist_result, dist_error = _recompute_distance(
+            active_records, metric=metric, gap_mode=gap_mode
+        )
+        st.session_state["dist_result"] = dist_result
+        df_dist: pd.DataFrame | None = None
         if dist_result is not None:
             df_dist = pd.DataFrame(
                 dist_result.matrix, index=dist_result.labels, columns=dist_result.labels
@@ -269,11 +213,71 @@ def render_tab_data() -> None:
                 key="btn_download_dist_csv",
             )
 
+    if source_mode == "Tải tệp":
+        uploaded = st.file_uploader(
+            "Tệp FASTA đã gióng hàng (.fasta, .fa, .fna, .txt)",
+            type=["fasta", "fa", "fna", "txt"],
+            key="fasta_file_uploader",
+        )
+        if uploaded is not None:
+            sig = (uploaded.name, uploaded.size)
+            if st.session_state.get("loaded_upload_sig") != sig:
+                prev_label = format_source_name(st.session_state.get("source_label"))
+                try:
+                    raw_bytes = uploaded.getvalue()
+                    content = raw_bytes.decode("utf-8-sig")
+                    parsed = parse_fasta_str(content)
+                except UnicodeDecodeError:
+                    st.error(
+                        "Tệp tải lên không đúng mã hóa UTF-8. "
+                        f"Đang giữ nguyên dữ liệu trước đó ({prev_label})."
+                    )
+                except ValueError as exc:
+                    st.error(
+                        f"Lỗi định dạng FASTA: {exc} "
+                        f"Đang giữ nguyên dữ liệu trước đó ({prev_label})."
+                    )
+                else:
+                    st.session_state["raw_records"] = parsed
+                    st.session_state["active_records"] = list(parsed)
+                    st.session_state["source_label"] = uploaded.name
+                    st.session_state["loaded_upload_sig"] = sig
+                    st.session_state["loaded_sample_key"] = None
+                    st.session_state["is_trimmed"] = False
+                    st.session_state.pop("trim_noop_msg", None)
+                    st.rerun()
+
+    raw_len = len(raw_records[0].sequence) if raw_records else 0
+    active_len = len(active_records[0].sequence) if active_records else 0
+    is_trimmed = bool(st.session_state.get("is_trimmed"))
+    active_upload_sig = st.session_state.get("loaded_upload_sig")
+
+    if is_trimmed or source_mode == "Tải tệp":
+        with st.container(horizontal=True, vertical_alignment="center"):
+            if source_mode == "Tải tệp":
+                if active_upload_sig is not None:
+                    st.caption(
+                        f"Đang dùng tệp đã tải: **{active_upload_sig[0]}**. "
+                        "Chọn tệp mới ở khung trên nếu muốn thay thế."
+                    )
+                else:
+                    st.caption("Tải tệp FASTA từ máy tính ở khung trên.")
+            if is_trimmed:
+                st.badge(
+                    f"Đã cắt đầu thừa: {raw_len} → {active_len} bp",
+                    icon=":material/content_cut:",
+                    color="blue",
+                )
+
     noop_msg = st.session_state.pop("trim_noop_msg", None)
     if noop_msg:
         st.info(noop_msg)
 
-    if dist_result is None:
+    if dist_error is not None:
+        st.error(f"Không thể tính ma trận khoảng cách: {dist_error}")
+        return
+
+    if dist_result is None or df_dist is None:
         return
 
     if dist_result.warnings:
@@ -335,18 +339,25 @@ def render_tab_data() -> None:
 
         seq_rows = [
             {
-                "Mã chuỗi": item.id,
+                "Chuỗi": item.id,
                 "Gap (%)": round(item.gap_ratio * 100.0, 2),
-                "Mơ hồ (IUPAC)": item.ambiguous_count,
+                "IUPAC": item.ambiguous_count,
                 "N": item.n_count,
-                "Base ACGT": item.valid_acgt_count,
+                "ACGT": item.valid_acgt_count,
             }
             for item in stats.per_sequence
         ]
         st.dataframe(
             pd.DataFrame(seq_rows),
+            column_config={
+                "Chuỗi": st.column_config.TextColumn(width="medium"),
+                "Gap (%)": st.column_config.NumberColumn(format="%.2f", width="small"),
+                "IUPAC": st.column_config.NumberColumn(format="%d", width="small"),
+                "N": st.column_config.NumberColumn(format="%d", width="small"),
+                "ACGT": st.column_config.NumberColumn(format="%d", width="small"),
+            },
             hide_index=True,
-            height=260,
+            height=300,
             alt="Thống kê tỷ lệ gap, ký tự mơ hồ IUPAC, số N và số base ACGT hợp lệ của từng chuỗi.",
         )
 
