@@ -1,0 +1,37 @@
+[theme]
+base = "light"
+primaryColor = "#0078D4"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F5F5F5"
+codeBackgroundColor = "#F3F3F3"
+textColor = "#1A1A1A"
+linkColor = "#0078D4"
+borderColor = "#E0E0E0"
+showWidgetBorder = true
+showSidebarBorder = false
+baseRadius = "4px"
+buttonRadius = "4px"
+font = "'Segoe UI', 'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+codeFont = "'Cascadia Code', 'JetBrains Mono':https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap"
+baseFontSize = 14
+baseFontWeight = 400
+codeFontSize = "0.85rem"
+codeTextColor = "#1A1A1A"
+headingFontSizes = ["22px", "18px", "16px", "14px", "13px", "12px"]
+headingFontWeights = [600, 600, 600, 600, 500, 500]
+metricValueFontSize = "1.35rem"
+metricValueFontWeight = 600
+linkUnderline = false
+paddingTop = "0.5rem"
+paddingBottom = "1.5rem"
+blueColor = "#0078D4"
+greenColor = "#107C10"
+redColor = "#D13438"
+yellowColor = "#FFB900"
+orangeColor = "#D83B01"
+violetColor = "#8764B8"
+grayColor = "#605E5C"
+dataframeBorderColor = "#E0E0E0"
+dataframeHeaderBackgroundColor = "#F5F5F5"
+dataframeHeaderTextColor = "#323130"
+chartCategoricalColors = ["#0078D4", "#D83B01", "#107C10", "#8764B8", "#00B7C3", "#605E5C", "#D13438"]
